@@ -1,0 +1,470 @@
+diff --git a/src/sqlancer/ComparatorHelper.java b/src/sqlancer/ComparatorHelper.java
+index 41d2cf99..697a4ee4 100644
+--- a/src/sqlancer/ComparatorHelper.java
++++ b/src/sqlancer/ComparatorHelper.java
+@@ -1,6 +1,5 @@
+ package sqlancer;
+ 
+-import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.HashSet;
+@@ -38,6 +37,7 @@ public final class ComparatorHelper {
+ 
+     public static List<String> getResultSetFirstColumnAsString(String queryString, ExpectedErrors errors,
+             SQLGlobalState<?, ?> state) throws SQLException {
++        /*
+         if (state.getOptions().logEachSelect()) {
+             // TODO: refactor me
+             state.getLogger().writeCurrent(queryString);
+@@ -48,6 +48,7 @@ public final class ComparatorHelper {
+                 e.printStackTrace();
+             }
+         }
++        */
+         SQLQueryAdapter q = new SQLQueryAdapter(queryString, errors);
+         List<String> resultSet = new ArrayList<>();
+         SQLancerResultSet result = null;
+diff --git a/src/sqlancer/duckdb/DuckDBOptions.java b/src/sqlancer/duckdb/DuckDBOptions.java
+index f1437916..42946ccf 100644
+--- a/src/sqlancer/duckdb/DuckDBOptions.java
++++ b/src/sqlancer/duckdb/DuckDBOptions.java
+@@ -145,6 +145,19 @@ public class DuckDBOptions implements DBMSSpecificOptions<DuckDBOracleFactory> {
+                 oracles.add(new DuckDBQueryPartitioningGroupByTester(globalState));
+                 return new CompositeTestOracle<DuckDBGlobalState>(oracles, globalState);
+             }
++        },
++        ALL {
++            @Override
++            public TestOracle<DuckDBGlobalState> create(DuckDBGlobalState globalState) throws SQLException {
++                List<TestOracle<DuckDBGlobalState>> oracles = new ArrayList<>();
++                oracles.add(new DuckDBQueryPartitioningWhereTester(globalState));
++                oracles.add(new DuckDBQueryPartitioningHavingTester(globalState));
++                oracles.add(new DuckDBQueryPartitioningAggregateTester(globalState));
++                oracles.add(new DuckDBQueryPartitioningDistinctTester(globalState));
++                oracles.add(new DuckDBQueryPartitioningGroupByTester(globalState));
++                oracles.add(new DuckDBNoRECOracle(globalState));
++                return new CompositeTestOracle<DuckDBGlobalState>(oracles, globalState);
++            }
+         };
+ 
+     }
+diff --git a/src/sqlancer/duckdb/test/DuckDBNoRECOracle.java b/src/sqlancer/duckdb/test/DuckDBNoRECOracle.java
+index de89bfa7..1c10fa45 100644
+--- a/src/sqlancer/duckdb/test/DuckDBNoRECOracle.java
++++ b/src/sqlancer/duckdb/test/DuckDBNoRECOracle.java
+@@ -53,12 +53,16 @@ public class DuckDBNoRECOracle extends NoRECBase<DuckDBGlobalState> implements T
+         List<TableReferenceNode<DuckDBExpression, DuckDBTable>> tableList = tables.stream()
+                 .map(t -> new TableReferenceNode<DuckDBExpression, DuckDBTable>(t)).collect(Collectors.toList());
+         List<Node<DuckDBExpression>> joins = DuckDBJoin.getJoins(tableList, state);
+-        int secondCount = getSecondQuery(tableList.stream().collect(Collectors.toList()), randomWhereCondition, joins);
+         int firstCount = getFirstQueryCount(con, tableList.stream().collect(Collectors.toList()), columns,
+                 randomWhereCondition, joins);
++        int secondCount = getSecondQuery(tableList.stream().collect(Collectors.toList()), randomWhereCondition, joins);
+         if (firstCount == -1 || secondCount == -1) {
+             throw new IgnoreMeException();
+         }
++        if (options.logEachSelect()) {
++            logger.writeCurrent("norec|a:" + optimizedQueryString);
++            logger.writeCurrent("norec|b:" + unoptimizedQueryString);
++        }
+         if (firstCount != secondCount) {
+             throw new AssertionError(
+                     optimizedQueryString + "; -- " + firstCount + "\n" + unoptimizedQueryString + " -- " + secondCount);
+@@ -85,7 +89,7 @@ public class DuckDBNoRECOracle extends NoRECBase<DuckDBGlobalState> implements T
+         SQLQueryAdapter q = new SQLQueryAdapter(unoptimizedQueryString, errors);
+         SQLancerResultSet rs;
+         try {
+-            rs = q.executeAndGetLogged(state);
++            rs = q.executeAndGet(state);
+         } catch (Exception e) {
+             throw new AssertionError(unoptimizedQueryString, e);
+         }
+@@ -120,9 +124,6 @@ public class DuckDBNoRECOracle extends NoRECBase<DuckDBGlobalState> implements T
+         int firstCount = 0;
+         try (Statement stat = con.createStatement()) {
+             optimizedQueryString = DuckDBToStringVisitor.asString(select);
+-            if (options.logEachSelect()) {
+-                logger.writeCurrent(optimizedQueryString);
+-            }
+             try (ResultSet rs = stat.executeQuery(optimizedQueryString)) {
+                 while (rs.next()) {
+                     firstCount++;
+diff --git a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningAggregateTester.java b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningAggregateTester.java
+index 8d7835d2..14d56ede 100644
+--- a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningAggregateTester.java
++++ b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningAggregateTester.java
+@@ -1,5 +1,6 @@
+ package sqlancer.duckdb.test;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+@@ -65,8 +66,16 @@ public class DuckDBQueryPartitioningAggregateTester extends DuckDBQueryPartition
+         metamorphicQuery = createMetamorphicUnionQuery(select, aggregate, select.getFromList());
+         secondResult = getAggregateResult(metamorphicQuery);
+ 
+-        state.getState().getLocalState().log(
+-                "--" + originalQuery + ";\n--" + metamorphicQuery + "\n-- " + firstResult + "\n-- " + secondResult);
++        if (state.getOptions().logEachSelect()) {
++            state.getLogger().writeCurrent("aggregate|a:" + originalQuery);
++            state.getLogger().writeCurrent("aggregate|b:" + metamorphicQuery);
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
++        }
+         if (firstResult == null && secondResult != null
+                 || firstResult != null && (!firstResult.contentEquals(secondResult)
+                         && !ComparatorHelper.isEqualDouble(firstResult, secondResult))) {
+diff --git a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningDistinctTester.java b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningDistinctTester.java
+index 70cd731d..ae9d6608 100644
+--- a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningDistinctTester.java
++++ b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningDistinctTester.java
+@@ -1,5 +1,6 @@
+ package sqlancer.duckdb.test;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -37,6 +38,16 @@ public class DuckDBQueryPartitioningDistinctTester extends DuckDBQueryPartitioni
+         List<String> combinedString = new ArrayList<>();
+         List<String> secondResultSet = ComparatorHelper.getCombinedResultSetNoDuplicates(firstQueryString,
+                 secondQueryString, thirdQueryString, combinedString, true, state, errors);
++        if (state.getOptions().logEachSelect()) {
++            state.getLogger().writeCurrent("distinct|a:" + originalQueryString);
++            state.getLogger().writeCurrent("distinct|b:" + String.join(";", combinedString));
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
++        }
+         ComparatorHelper.assumeResultSetsAreEqual(resultSet, secondResultSet, originalQueryString, combinedString,
+                 state, ComparatorHelper::canonicalizeResultValue);
+     }
+diff --git a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningGroupByTester.java b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningGroupByTester.java
+index 86c26370..20f933ba 100644
+--- a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningGroupByTester.java
++++ b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningGroupByTester.java
+@@ -1,5 +1,6 @@
+ package sqlancer.duckdb.test;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -40,6 +41,16 @@ public class DuckDBQueryPartitioningGroupByTester extends DuckDBQueryPartitionin
+         List<String> combinedString = new ArrayList<>();
+         List<String> secondResultSet = ComparatorHelper.getCombinedResultSetNoDuplicates(firstQueryString,
+                 secondQueryString, thirdQueryString, combinedString, true, state, errors);
++        if (state.getOptions().logEachSelect()) {
++            state.getLogger().writeCurrent("groupby|a:" + originalQueryString);
++            state.getLogger().writeCurrent("groupby|b:" + String.join(";", combinedString));
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
++        }
+         ComparatorHelper.assumeResultSetsAreEqual(resultSet, secondResultSet, originalQueryString, combinedString,
+                 state, ComparatorHelper::canonicalizeResultValue);
+     }
+diff --git a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningHavingTester.java b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningHavingTester.java
+index e8988d86..cfc81be1 100644
+--- a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningHavingTester.java
++++ b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningHavingTester.java
+@@ -1,5 +1,6 @@
+ package sqlancer.duckdb.test;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+@@ -46,6 +47,16 @@ public class DuckDBQueryPartitioningHavingTester extends DuckDBQueryPartitioning
+         List<String> combinedString = new ArrayList<>();
+         List<String> secondResultSet = ComparatorHelper.getCombinedResultSet(firstQueryString, secondQueryString,
+                 thirdQueryString, combinedString, !orderBy, state, errors);
++        if (state.getOptions().logEachSelect()) {
++            state.getLogger().writeCurrent("having|a:" + originalQueryString);
++            state.getLogger().writeCurrent("having|b:" + String.join(";", combinedString));
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
++        }
+         ComparatorHelper.assumeResultSetsAreEqual(resultSet, secondResultSet, originalQueryString, combinedString,
+                 state, ComparatorHelper::canonicalizeResultValue);
+     }
+diff --git a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningWhereTester.java b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningWhereTester.java
+index ca9cde67..f7f816d7 100644
+--- a/src/sqlancer/duckdb/test/DuckDBQueryPartitioningWhereTester.java
++++ b/src/sqlancer/duckdb/test/DuckDBQueryPartitioningWhereTester.java
+@@ -1,5 +1,6 @@
+ package sqlancer.duckdb.test;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -38,6 +39,16 @@ public class DuckDBQueryPartitioningWhereTester extends DuckDBQueryPartitioningB
+         List<String> combinedString = new ArrayList<>();
+         List<String> secondResultSet = ComparatorHelper.getCombinedResultSet(firstQueryString, secondQueryString,
+                 thirdQueryString, combinedString, !orderBy, state, errors);
++        if (state.getOptions().logEachSelect()) {
++            state.getLogger().writeCurrent("where|a:" + originalQueryString);
++            state.getLogger().writeCurrent("where|b:" + String.join(";", combinedString));
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
++        }
+         ComparatorHelper.assumeResultSetsAreEqual(resultSet, secondResultSet, originalQueryString, combinedString,
+                 state, ComparatorHelper::canonicalizeResultValue);
+     }
+diff --git a/src/sqlancer/sqlite3/SQLite3Options.java b/src/sqlancer/sqlite3/SQLite3Options.java
+index e740a5ee..fd5cf35b 100644
+--- a/src/sqlancer/sqlite3/SQLite3Options.java
++++ b/src/sqlancer/sqlite3/SQLite3Options.java
+@@ -167,6 +167,19 @@ public class SQLite3Options implements DBMSSpecificOptions<SQLite3OracleFactory>
+                 oracles.add(new SQLite3TLPAggregateOracle(globalState));
+                 return new CompositeTestOracle<SQLite3GlobalState>(oracles, globalState);
+             }
++        },
++        ALL {
++            @Override
++            public TestOracle<SQLite3GlobalState> create(SQLite3GlobalState globalState) throws SQLException {
++                List<TestOracle<SQLite3GlobalState>> oracles = new ArrayList<>();
++                oracles.add(new SQLite3TLPWhereOracle(globalState));
++                oracles.add(new SQLite3TLPDistinctOracle(globalState));
++                oracles.add(new SQLite3TLPGroupByOracle(globalState));
++                oracles.add(new SQLite3TLPHavingOracle(globalState));
++                oracles.add(new SQLite3TLPAggregateOracle(globalState));
++                oracles.add(new SQLite3NoRECOracle(globalState));
++                return new CompositeTestOracle<SQLite3GlobalState>(oracles, globalState);
++            }
+         };
+ 
+     }
+diff --git a/src/sqlancer/sqlite3/SQLite3Provider.java b/src/sqlancer/sqlite3/SQLite3Provider.java
+index b20701c9..8f88ebe6 100644
+--- a/src/sqlancer/sqlite3/SQLite3Provider.java
++++ b/src/sqlancer/sqlite3/SQLite3Provider.java
+@@ -307,7 +307,7 @@ public class SQLite3Provider extends SQLProviderAdapter<SQLite3GlobalState, SQLi
+     public String getQueryPlan(String selectStr, SQLite3GlobalState globalState) throws Exception {
+         String queryPlan = "";
+         if (globalState.getOptions().logEachSelect()) {
+-            globalState.getLogger().writeCurrent(selectStr);
++            globalState.getLogger().writeCurrent(SQLite3ExplainGenerator.explain(selectStr));
+             try {
+                 globalState.getLogger().getCurrentFileWriter().flush();
+             } catch (IOException e) {
+diff --git a/src/sqlancer/sqlite3/gen/SQLite3VirtualFTSTableCommandGenerator.java b/src/sqlancer/sqlite3/gen/SQLite3VirtualFTSTableCommandGenerator.java
+index 6efb6aef..beee43bb 100644
+--- a/src/sqlancer/sqlite3/gen/SQLite3VirtualFTSTableCommandGenerator.java
++++ b/src/sqlancer/sqlite3/gen/SQLite3VirtualFTSTableCommandGenerator.java
+@@ -64,10 +64,10 @@ public class SQLite3VirtualFTSTableCommandGenerator {
+         case MERGE:
+             if (Randomly.getBoolean()) {
+                 // FTS5 syntax
+-                sb.append(String.format("INSERT INTO %s(%s, rank) VALUES('merge', %d);\n", vTable.getName(),
++                sb.append(String.format("INSERT INTO %s(%s, rank) VALUES('merge', %d);", vTable.getName(),
+                         vTable.getName(), r.getInteger()));
+             } else {
+-                sb.append(String.format("INSERT INTO %s(%s) VALUES('merge=%d,%d');\n", vTable.getName(),
++                sb.append(String.format("INSERT INTO %s(%s) VALUES('merge=%d,%d');", vTable.getName(),
+                         vTable.getName(), r.getInteger(), r.getInteger(2, 16)));
+                 errors.add("SQL logic error"); // when using the FTS3 syntax on an FTS5 table
+             }
+diff --git a/src/sqlancer/sqlite3/oracle/SQLite3NoRECOracle.java b/src/sqlancer/sqlite3/oracle/SQLite3NoRECOracle.java
+index 3a5a5c9d..dadba7dc 100644
+--- a/src/sqlancer/sqlite3/oracle/SQLite3NoRECOracle.java
++++ b/src/sqlancer/sqlite3/oracle/SQLite3NoRECOracle.java
+@@ -91,7 +91,8 @@ public class SQLite3NoRECOracle extends NoRECBase<SQLite3GlobalState> implements
+         }
+         if (optimizedCount != unoptimizedCount) {
+             reproducer = new SQLite3NoRECReproducer(optimizedQuery, unoptimizedQuery);
+-            state.getState().getLocalState().log(optimizedQueryString + ";\n" + unoptimizedQueryString + ";");
++            state.getState().getLocalState().log("norec|a:" + optimizedQueryString + ";");
++            state.getState().getLocalState().log("norec|b:" + unoptimizedQueryString + ";");
+             throw new AssertionError(optimizedCount + " " + unoptimizedCount);
+         }
+ 
+@@ -116,7 +117,7 @@ public class SQLite3NoRECOracle extends NoRECBase<SQLite3GlobalState> implements
+         select.setWhereClause(null);
+         unoptimizedQueryString = "SELECT SUM(count) FROM (" + SQLite3Visitor.asString(select) + ")";
+         if (options.logEachSelect()) {
+-            logger.writeCurrent(unoptimizedQueryString);
++            logger.writeCurrent("norec|b:" + unoptimizedQueryString);
+         }
+         SQLQueryAdapter q = new SQLQueryAdapter(unoptimizedQueryString, errors);
+         return new Function<SQLite3GlobalState, Integer>() {
+@@ -144,7 +145,7 @@ public class SQLite3NoRECOracle extends NoRECBase<SQLite3GlobalState> implements
+         select.setWhereClause(randomWhereCondition);
+         optimizedQueryString = SQLite3Visitor.asString(select);
+         if (options.logEachSelect()) {
+-            logger.writeCurrent(optimizedQueryString);
++            logger.writeCurrent("norec|a:" + optimizedQueryString);
+         }
+         SQLQueryAdapter q = new SQLQueryAdapter(optimizedQueryString, errors);
+         return new Function<SQLite3GlobalState, Integer>() {
+diff --git a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPAggregateOracle.java b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPAggregateOracle.java
+index 849a8640..b2331edd 100644
+--- a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPAggregateOracle.java
++++ b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPAggregateOracle.java
+@@ -1,5 +1,6 @@
+ package sqlancer.sqlite3.oracle.tlp;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.Arrays;
+ import java.util.List;
+@@ -98,8 +99,17 @@ public class SQLite3TLPAggregateOracle implements TestOracle<SQLite3GlobalState>
+             // TODO
+             throw new IgnoreMeException();
+         }
+-        state.getState().getLocalState()
+-                .log("--" + originalQuery + "\n--" + metamorphicText + "\n-- " + firstResult + "\n-- " + secondResult);
++
++        if (state.getOptions().logEachSelect()) {
++            state.getLogger().writeCurrent("aggregate|a:" + originalQuery);
++            state.getLogger().writeCurrent("aggregate|b:" + metamorphicText);
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
++        }
+         if ((firstResult == null && secondResult != null
+                 || firstResult != null && !firstResult.contentEquals(secondResult))
+                 && !ComparatorHelper.isEqualDouble(firstResult, secondResult)) {
+diff --git a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPDistinctOracle.java b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPDistinctOracle.java
+index 80c55c3e..27b32c99 100644
+--- a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPDistinctOracle.java
++++ b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPDistinctOracle.java
+@@ -1,5 +1,6 @@
+ package sqlancer.sqlite3.oracle.tlp;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -35,6 +36,17 @@ public class SQLite3TLPDistinctOracle extends SQLite3TLPBase {
+         List<String> combinedString = new ArrayList<>();
+         List<String> secondResultSet = ComparatorHelper.getCombinedResultSetNoDuplicates(firstQueryString,
+                 secondQueryString, thirdQueryString, combinedString, true, state, errors);
++
++        if (state.getOptions().logEachSelect()) {
++            state.getLogger().writeCurrent("distinct|a:" + originalQueryString);
++            state.getLogger().writeCurrent("distinct|b:" + String.join(";", combinedString));
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
++        }
+         ComparatorHelper.assumeResultSetsAreEqual(resultSet, secondResultSet, originalQueryString, combinedString,
+                 state);
+     }
+diff --git a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPGroupByOracle.java b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPGroupByOracle.java
+index 3b39ef4c..815eb4f2 100644
+--- a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPGroupByOracle.java
++++ b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPGroupByOracle.java
+@@ -1,5 +1,6 @@
+ package sqlancer.sqlite3.oracle.tlp;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -38,6 +39,17 @@ public class SQLite3TLPGroupByOracle extends SQLite3TLPBase {
+         List<String> combinedString = new ArrayList<>();
+         List<String> secondResultSet = ComparatorHelper.getCombinedResultSetNoDuplicates(firstQueryString,
+                 secondQueryString, thirdQueryString, combinedString, true, state, errors);
++        
++        if (state.getOptions().logEachSelect()) {
++            state.getLogger().writeCurrent("groupby|a:" + originalQueryString);
++            state.getLogger().writeCurrent("groupby|b:" + String.join(";", combinedString));
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
++        }
+         ComparatorHelper.assumeResultSetsAreEqual(resultSet, secondResultSet, originalQueryString, combinedString,
+                 state);
+     }
+diff --git a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPHavingOracle.java b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPHavingOracle.java
+index 718c0d4c..9d28ba20 100644
+--- a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPHavingOracle.java
++++ b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPHavingOracle.java
+@@ -1,5 +1,6 @@
+ package sqlancer.sqlite3.oracle.tlp;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.HashSet;
+ import java.util.List;
+@@ -77,10 +78,18 @@ public class SQLite3TLPHavingOracle implements TestOracle<SQLite3GlobalState> {
+             throw new IgnoreMeException();
+         }
+         List<String> secondResultSet = ComparatorHelper.getResultSetFirstColumnAsString(combinedString, errors, state);
++
+         if (state.getOptions().logEachSelect()) {
+-            state.getLogger().writeCurrent(originalQueryString);
+-            state.getLogger().writeCurrent(combinedString);
++            state.getLogger().writeCurrent("having|a:" + originalQueryString);
++            state.getLogger().writeCurrent("having|b:" + combinedString);
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
+         }
++        
+         if (new HashSet<>(resultSet).size() != new HashSet<>(secondResultSet).size()) {
+             throw new AssertionError(originalQueryString + ";\n" + combinedString + ";");
+         }
+diff --git a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPWhereOracle.java b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPWhereOracle.java
+index 2f1540f2..0ea076e9 100644
+--- a/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPWhereOracle.java
++++ b/src/sqlancer/sqlite3/oracle/tlp/SQLite3TLPWhereOracle.java
+@@ -1,5 +1,6 @@
+ package sqlancer.sqlite3.oracle.tlp;
+ 
++import java.io.IOException;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -38,6 +39,17 @@ public class SQLite3TLPWhereOracle extends SQLite3TLPBase {
+         List<String> combinedString = new ArrayList<>();
+         List<String> secondResultSet = ComparatorHelper.getCombinedResultSet(firstQueryString, secondQueryString,
+                 thirdQueryString, combinedString, !orderBy, state, errors);
++
++        if (state.getOptions().logEachSelect()) {
++            state.getLogger().writeCurrent("where|a:" + originalQueryString);
++            state.getLogger().writeCurrent("where|b:" + String.join(";", combinedString));
++            try {
++                state.getLogger().getCurrentFileWriter().flush();
++            } catch (IOException e) {
++                // TODO Auto-generated catch block
++                e.printStackTrace();
++            }
++        }
+         ComparatorHelper.assumeResultSetsAreEqual(resultSet, secondResultSet, originalQueryString, combinedString,
+                 state);
+     }

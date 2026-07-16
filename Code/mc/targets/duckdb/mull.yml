@@ -1,0 +1,15 @@
+mutators:
+ - cxx_default
+excludePaths: # support regex
+ - build
+ - data
+ - examples
+ - scripts
+ - logo
+ - tools
+ - third_party
+ - extension
+ - benchmark
+ - test
+timeout: 600000 # 10 minutes
+quiet: false # enables additional logging

@@ -1,0 +1,13 @@
+diff --git a/src/main/util.cpp b/src/main/util.cpp
+index 69f79e56c..b587fd08f 100644
+--- a/src/main/util.cpp
++++ b/src/main/util.cpp
+@@ -82,7 +82,7 @@ void sigterm_handler(int sig, siginfo_t* info, void*)
+ {
+   safe_print(STDERR_FILENO, "CVC4 interrupted by SIGTERM.\n");
+   print_statistics();
+-  abort();
++  exit(0);
+ }
+ 
+ /** Handler for SIGINT, i.e., when the user hits control C. */

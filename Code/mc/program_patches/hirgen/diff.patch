@@ -1,0 +1,83 @@
+diff --git a/src/stringUtils.cpp b/src/stringUtils.cpp
+index b15d065..34c931a 100644
+--- a/src/stringUtils.cpp
++++ b/src/stringUtils.cpp
+@@ -199,23 +199,6 @@ void header_RelayStmt() {
+   File::ofile << "mutated_mod = tvm.IRModule()" << std::endl;
+ }
+ 
+-void tail_mod_RelayStmt(std::string inputnames_str) {
+-  function_RelayStmt("F", inputnames_str, "output");
+-  File::ofile << "mod[\'main\'] = F" << std::endl;
+-  File::ofile << "mod = relay.transform.InferType()(mod)" << std::endl;
+-  File::ofile << "print(\'==========mod==========\')" << std::endl;
+-  File::ofile << "print(mod.astext(show_meta_data=False))" << std::endl;
+-  File::ofile << "print(\'===================================\')" << std::endl;
+-
+-  function_RelayStmt("F", inputnames_str, "output2");
+-
+-  File::ofile << "mutated_mod[\'main\'] = F" << std::endl;
+-  File::ofile << "mutated_mod = relay.transform.InferType()(mutated_mod)" << std::endl;
+-  File::ofile << "print(\'==========mutated_mod==========\')" << std::endl;
+-  File::ofile << "print(mutated_mod.astext(show_meta_data=False))" << std::endl;
+-  File::ofile << "print(\'===================================\')" << std::endl;
+-}
+-
+ void tail_runtime_stmt(std::string modname, int id0, int id1, int id2, int id3,
+                        std::string target) {
+   File::ofile << "graph, lib, params = relay.build(" << modname << ", target=\'" << target << "\')"
+@@ -358,17 +341,34 @@ inline void _generateTail_build_and_predict(std::string modname, int id0, int id
+ 
+ void _generateBuild() {
+   tail_runtime_stmt("mod", 1, 2, 3, 4, "llvm");
+-  tail_runtime_stmt("mod", 5, 6, 7, 8, "cuda");
++  //tail_runtime_stmt("mod", 5, 6, 7, 8, "cuda");
+ }
+ 
+ void _generateBuildForOpt() {
+   tail_runtime_stmt("mod", 9, 10, 11, 12, "llvm");
+-  tail_runtime_stmt("mod", 13, 14, 15, 16, "cuda");
++  //tail_runtime_stmt("mod", 13, 14, 15, 16, "cuda");
+ }
+ 
+ void _generateBuildForMutant() {
+   tail_runtime_stmt("mutated_mod", 17, 18, 19, 20, "llvm");
+-  tail_runtime_stmt("mutated_mod", 21, 22, 23, 24, "cuda");
++  //tail_runtime_stmt("mutated_mod", 21, 22, 23, 24, "cuda");
++}
++
++void tail_mod_RelayStmt(std::string inputnames_str) {
++  File::ofile << "==original_start==" << std::endl;
++  function_RelayStmt("F", inputnames_str, "output");
++  File::ofile << "mod[\'main\'] = F" << std::endl;
++  File::ofile << "mod = relay.transform.InferType()(mod)" << std::endl;
++  _generateBuild();
++  File::ofile << "==original_end==" << std::endl;
++
++
++  File::ofile << "==mutated_start==" << std::endl;
++  function_RelayStmt("F", inputnames_str, "output2");
++  File::ofile << "mutated_mod[\'main\'] = F" << std::endl;
++  File::ofile << "mutated_mod = relay.transform.InferType()(mutated_mod)" << std::endl;
++  _generateBuildForMutant();
++  File::ofile << "==mutated_end==" << std::endl;
+ }
+ 
+ void generateTail() {
+@@ -377,10 +377,14 @@ void generateTail() {
+   }
+   auto [inputnames_str, _] = InputNode::getInputs();
+   tail_mod_RelayStmt(inputnames_str);
+-  _generateBuild();
++  
++  File::ofile << "==optimized_start==" << std::endl;
++  function_RelayStmt("F", inputnames_str, "output");
++  File::ofile << "mod[\'main\'] = F" << std::endl;
++  File::ofile << "mod = relay.transform.InferType()(mod)" << std::endl;
+   tail_optimizations_RelayStmt();
+   _generateBuildForOpt();
+-  _generateBuildForMutant();
++  File::ofile << "==optimized_end==" << std::endl;
+ }
+ 
+ void generateInputsAndPredictions() {
